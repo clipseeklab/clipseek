@@ -1,10 +1,12 @@
 /** Text/image search, selected/dropped queries, pagination, and bulk trash coverage. */
 import userEvent from "@testing-library/user-event";
-import { fireEvent, screen, waitFor, within } from "@test/helpers/render";
+import { act, fireEvent, screen, waitFor, within } from "@test/helpers/render";
 import { renderWithProviders } from "@test/helpers/render";
 import { buildAsset } from "@test/fixtures/assets";
 import { useAppStore } from "@/stores/app";
 import { useImportStore } from "@/stores/import";
+import { useGlobalDnd } from "@/hooks/useGlobalDnd";
+import { Link, useLocation } from "react-router-dom";
 import type { SearchHit } from "@/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   searchImagePreview: vi.fn(),
   assetDetail: vi.fn(),
   assetTrash: vi.fn(),
+  dragCallback: null as null | ((event: { payload: { type: string; paths: string[] } }) => void),
+  importPaths: vi.fn(),
+  importFolders: vi.fn(),
   openFileDialog: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
@@ -30,8 +35,22 @@ vi.mock("@/lib/api", () => ({
     searchImagePreview: mocks.searchImagePreview,
     assetTrash: mocks.assetTrash,
     assetDetail: mocks.assetDetail,
+    importPaths: mocks.importPaths,
+    importFolders: mocks.importFolders,
+    folderPage: async () => ({ items: [], total: 0, page: 1, hasMore: false }),
+    folderSidebar: async () => ({ items: [], total: 0 }),
+    folderGet: async () => ({ id: 7, name: "Folder", createdAt: 1, assetCount: 0 }),
   },
 }));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: (callback: typeof mocks.dragCallback) => {
+      mocks.dragCallback = callback;
+      return Promise.resolve(vi.fn());
+    },
+  }),
+}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.openFileDialog }));
 vi.mock("@/components/Toaster", () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
@@ -68,8 +87,15 @@ vi.mock("@/components/assets/AssetDialogs", () => ({
   MoveToLibraryDialog: () => null,
   VideoTrimDialog: () => null,
 }));
+// Keep the real routes and folder drop-target effects, without rendering an unrelated asset grid.
+vi.mock("@/pages/AssetsPage", () => ({
+  default: () => null,
+  AssetBrowserPage: () => null,
+  TagAssetsRoute: () => null,
+}));
 
 import SearchPage from "@/pages/SearchPage";
+import AppContentRoutes from "@/components/layout/AppContentRoutes";
 import { stubConvertFileSrc } from "@test/helpers/tauri";
 
 function buildHit(overrides: Partial<SearchHit> = {}): SearchHit {
@@ -84,6 +110,30 @@ function buildHit(overrides: Partial<SearchHit> = {}): SearchHit {
     asset: buildAsset({ id, fileName: `result-${id}.jpg`, thumbPath: `/thumb-${id}.webp` }),
     ...overrides,
   };
+}
+
+function DropRoutingHarness() {
+  useGlobalDnd();
+  const location = useLocation();
+  return (
+    <>
+      <Link to="/assets">Assets route</Link>
+      <Link to="/folders">Folders route</Link>
+      <Link to="/search">Search route</Link>
+      <Link
+        to="/search"
+        state={{ imageSearchPath: "/media/similar.jpg", backgroundLocation: location }}
+      >
+        Similar search overlay
+      </Link>
+      <AppContentRoutes />
+    </>
+  );
+}
+
+function dropFiles(...paths: string[]) {
+  act(() => mocks.dragCallback?.({ payload: { type: "enter", paths } }));
+  act(() => mocks.dragCallback?.({ payload: { type: "drop", paths } }));
 }
 
 describe("SearchPage", () => {
@@ -167,6 +217,9 @@ describe("SearchPage", () => {
     );
     stubConvertFileSrc();
     useImportStore.setState(useImportStore.getInitialState(), true);
+    mocks.dragCallback = null;
+    mocks.importPaths.mockResolvedValue({ queued: 1 });
+    mocks.importFolders.mockResolvedValue({ queued: 1 });
     mocks.subtitleSearch.mockResolvedValue({
       items: [],
       hasMore: false,
@@ -385,6 +438,79 @@ describe("SearchPage", () => {
       ),
     );
     expect(useImportStore.getState().searchDropPath).toBeNull();
+  });
+
+  it("routes native drops to search without mouse hover and restores route-specific imports", async () => {
+    renderWithProviders(<DropRoutingHarness />, { route: "/assets", reactStrictMode: true });
+    fireEvent.click(screen.getByRole("link", { name: "Search route" }));
+    expect(useImportStore.getState().dropMode).toBe("image-search");
+
+    dropFiles("C:/photos/query.PNG");
+    expect(await screen.findByText("result-9.jpg")).toBeInTheDocument();
+    expect(mocks.searchImage).toHaveBeenCalledWith("C:/photos/query.PNG", {}, 1, 40);
+    expect(useImportStore.getState().searchDropPath).toBeNull();
+    expect(useImportStore.getState().tasks).toEqual([]);
+    expect(mocks.importPaths).not.toHaveBeenCalled();
+    expect(mocks.importFolders).not.toHaveBeenCalled();
+
+    // The initial drop area is gone after the first search, but another drop is still a query.
+    dropFiles("C:/photos/another.jpg");
+    await waitFor(() =>
+      expect(mocks.searchImage).toHaveBeenLastCalledWith("C:/photos/another.jpg", {}, 1, 40),
+    );
+    expect(useImportStore.getState().tasks).toEqual([]);
+
+    fireEvent.click(screen.getByRole("link", { name: "Folders route" }));
+    expect(useImportStore.getState().dropMode).toBe("folder-import");
+    dropFiles("C:/photos/folder");
+    await waitFor(() => expect(mocks.importFolders).toHaveBeenCalledOnce());
+    expect(mocks.importFolders).toHaveBeenCalledWith(["C:/photos/folder"], expect.any(String));
+
+    fireEvent.click(screen.getByRole("link", { name: "Search route" }));
+    expect(useImportStore.getState().dropMode).toBe("image-search");
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "Drop an image to search" }));
+    fireEvent.mouseLeave(screen.getByRole("button", { name: "Drop an image to search" }));
+    expect(useImportStore.getState().dropMode).toBe("image-search");
+
+    fireEvent.click(screen.getByRole("link", { name: "Assets route" }));
+    expect(useImportStore.getState().dropMode).toBe("import");
+    dropFiles("C:/photos/import.png");
+    await waitFor(() => expect(mocks.importPaths).toHaveBeenCalledOnce());
+    expect(mocks.importPaths).toHaveBeenCalledWith(
+      ["C:/photos/import.png"],
+      null,
+      expect.any(String),
+    );
+    expect(mocks.searchImage).toHaveBeenCalledTimes(2);
+  });
+
+  it("restores folder-targeted imports after returning from a similar-search overlay", async () => {
+    renderWithProviders(<DropRoutingHarness />, { route: "/folders/7" });
+    expect(useImportStore.getState().dropFolderId).toBe(7);
+    fireEvent.click(screen.getByRole("link", { name: "Similar search overlay" }));
+    expect(useImportStore.getState().dropMode).toBe("image-search");
+    expect(useImportStore.getState().dropFolderId).toBe(7);
+    expect(await screen.findByText("result-9.jpg")).toBeInTheDocument();
+    dropFiles("C:/photos/query.png");
+    await waitFor(() =>
+      expect(mocks.searchImage).toHaveBeenLastCalledWith("C:/photos/query.png", {}, 1, 40),
+    );
+    expect(useImportStore.getState().tasks).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(useImportStore.getState().dropMode).toBe("import");
+    expect(useImportStore.getState().dropFolderId).toBe(7);
+    dropFiles("C:/photos/import.png");
+    await waitFor(() => expect(mocks.importPaths).toHaveBeenCalledOnce());
+    expect(mocks.importPaths).toHaveBeenCalledWith(["C:/photos/import.png"], 7, expect.any(String));
+  });
+
+  it("does not overwrite a different drop mode on unmount", () => {
+    const view = renderWithProviders(<SearchPage />);
+    expect(useImportStore.getState().dropMode).toBe("image-search");
+    useImportStore.getState().setDropMode("folder-import");
+    view.unmount();
+    expect(useImportStore.getState().dropMode).toBe("folder-import");
   });
 
   it("appends the next page when more results exist", async () => {

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix image drops on the visual search page being imported instead of used as search queries (#1).
+
 ## 0.1.0
 
 - Local photo and whole-video search with EmbeddingGemma 2; videos limited to 32 seconds.

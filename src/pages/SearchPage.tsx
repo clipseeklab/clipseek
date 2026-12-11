@@ -70,7 +70,6 @@ function VisualSearchPage(props: Parameters<typeof useVisualSearch>[0]) {
     setSelectMode,
     similarHistory,
     resultScrollRef,
-    setDropMode,
     runSearch,
     doTextSearch,
     findSimilar,
@@ -96,8 +95,6 @@ function VisualSearchPage(props: Parameters<typeof useVisualSearch>[0]) {
                 {/* Image-query drop area. */}
                 <button
                   className="flex h-28 w-full max-w-xl flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed text-sm text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
-                  onMouseEnter={() => setDropMode("image-search")}
-                  onMouseLeave={() => setDropMode("import")}
                   onClick={() => void pickImage()}
                 >
                   <ImageUp className="h-6 w-6" />

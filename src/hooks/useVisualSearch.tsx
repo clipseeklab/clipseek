@@ -120,6 +120,14 @@ export function useVisualSearch({
   const searchDropPath = useImportStore((s) => s.searchDropPath);
   const setDropMode = useImportStore((s) => s.setDropMode);
   const setSearchDropPath = useImportStore((s) => s.setSearchDropPath);
+  // Native file drops need not deliver DOM hover events; own the mode while search is active.
+  useEffect(() => {
+    if (!active) return;
+    setDropMode("image-search");
+    return () => {
+      if (useImportStore.getState().dropMode === "image-search") setDropMode("import");
+    };
+  }, [active, setDropMode]);
   const buildAssetFilter = useMemo(
     () => (): AssetFilter => {
       const result = toAssetFilter(debouncedFilter);
@@ -418,7 +426,6 @@ export function useVisualSearch({
     setSelectMode,
     similarHistory,
     resultScrollRef,
-    setDropMode,
     runSearch,
     doTextSearch,
     findSimilar,
